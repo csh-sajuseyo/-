@@ -93,6 +93,7 @@ def test_monthly_limit_stops_summaries_and_briefs_but_not_classification(tmp_pat
 def test_ai_plus_off_means_classification_only(tmp_path):
     env = tmp_path / ".env"
     text = "ANTHROPIC_API_KEY=sk-test-not-real\nNEWS_AI_PLUS=off\nNEWS_AI_SHARED_DIR=" + str(tmp_path / "_ai") + "\n"
+    text += "NEWS_SIGNAL_DIR=" + str(tmp_path / "sig") + "\n"  # never write the real _market folder
     env.write_text(text, encoding="utf-8")
     c = load_config(env)
     assert c["ai_plus"] is False and c["summary_cap"] == 0.30
@@ -101,6 +102,7 @@ def test_ai_plus_off_means_classification_only(tmp_path):
     assert col.summarizer is None and col.briefer is None and col.weekly is None and col.reader is None
     out = col.run_once()
     assert out["summarize"] is None and out["brief"] is None and out["weekly"] is None
+    assert out["signal"] == "ok:neutral" and (tmp_path / "sig" / "latest.json").exists()
     f = json.loads((tmp_path / "feed.json").read_text(encoding="utf-8"))
     assert f["summary_status"] == "off" and f["ai_plus"]["on"] is False
     on = load_config(tmp_path / "missing.env")
