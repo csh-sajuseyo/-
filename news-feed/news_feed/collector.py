@@ -26,6 +26,7 @@ from .article import extract_text
 from .sources import clean_text
 from .summarize import STOPPED as SUMMARY_STOPPED, Summarizer, as_item, needs_summary, same_story
 from .weekly import Weekly
+from . import signal
 
 log = logging.getLogger("news_feed")
 ROOT = Path(__file__).resolve().parent.parent
@@ -60,6 +61,8 @@ def load_config(env_path: Path = ROOT / ".env") -> dict:
         "ai_plus": env.get("NEWS_AI_PLUS", "on").strip().lower() not in ("off", "0", "false", "no"),
         "shared_dir": env.get("NEWS_AI_SHARED_DIR", "").strip() or str(ROOT.parent / "_ai"),
         "weekly_model": env.get("NEWS_FEED_WEEKLY_MODEL", "claude-sonnet-5-5"),
+        # news_signal/latest.json for the trading windows (docs/NEWS-SIGNAL-FORMAT.md)
+        "signal_dir": env.get("NEWS_SIGNAL_DIR", "").strip() or str(ROOT.parent / "_market" / "news_signal"),
     }
 
 
@@ -134,6 +137,7 @@ class Collector:
         self._next_calendar = 0.0
         self._brief_tries: dict[str, list[float]] = {}
         self._relabel_tried: set[str] = set()
+        self._signal_hour: str | None = None
         if self.classifier is None:
             log.warning("ANTHROPIC_API_KEY missing in .env — collecting without AI classification or briefings")
 
@@ -305,6 +309,20 @@ class Collector:
             log.warning("brief %s failed: %s", slot, exc)
             return f"error:{type(exc).__name__}: {str(exc)[:160]}"
 
+    def maybe_signal(self, now: datetime) -> str | None:
+        """Write news_signal/latest.json once per hour (never stops collection)."""
+        hour = now.strftime("%Y-%m-%dT%H")
+        if not self.cfg.get("signal_dir") or hour == self._signal_hour:
+            return None
+        try:
+            out = Path(self.cfg["signal_dir"])
+            obj = signal.lean(load_events(self.data_dir, 3000), signal.load_result(out), now.timestamp())
+            signal.write_json(out / "latest.json", obj)
+            self._signal_hour = hour
+            return f"ok:{obj['lean']}"
+        except Exception as exc:
+            return f"error:{type(exc).__name__}"
+
     # ------------------------------------------------------------------ main poll
     def run_once(self) -> dict:
         now = datetime.now(timezone.utc)
@@ -384,11 +402,13 @@ class Collector:
             feed = "ok"
         except Exception as exc:
             feed = f"error:{type(exc).__name__}"
+        sig = self.maybe_signal(now)
         summary = {
             "at": now.isoformat(timespec="seconds"), "sources": status, "slow": slow or None,
             "new": len(uniq), "skipped_old": skipped_old, "classified": len(ai), "cost_usd": round(cost, 6),
             "spent_today_usd": round(self.budget.spent(), 6), "classify_stopped": stop,
             "relabel": relabel, "summarize": summ, "brief": brief, "weekly": weekly, "feed": feed,
+            "signal": sig,
         }
         with (self.data_dir / "run_log.jsonl").open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(summary, ensure_ascii=False) + "\n")

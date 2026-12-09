@@ -11,6 +11,7 @@ Claude Haiku로 분류하고, 하루 2번(08:20, 21:50 KST) Claude Sonnet으로 
 | `START_HIDDEN.cmd` / `STOP_HIDDEN.cmd` | 창 없이 수집기 켜기 / 끄기 |
 | `REPORT_NEWS_FEED.cmd` | 분류 건수, 하루 비용, 중요도 분포, 중요 뉴스 5개, 최근 브리핑 |
 | `CHECK_SOURCES.cmd` | 모든 소스를 한 번씩 받아 보고 OK / 실패 표시 (아무것도 저장 안 함) |
+| `NEWS_SIGNAL.cmd` | 수집 점검(살아 있나·소스별·세계/한국경제 건수·열쇠 있음/없음) + 뉴스→BTC 사전등록 연구 실행 (Claude 호출 없음). 결과 형식: `docs/NEWS-SIGNAL-FORMAT.md` |
 | `BRIEF_NOW.cmd` | 지금 바로 브리핑 1건 만들기 (약 $0.03–0.06) |
 
 **본문 요약**: 분류된 코인·세계경제 기사 전부(광고·가격 알림 제외, 거래소 공지는 BTC·XLM만)를 중요도 높은 순으로, 5분마다 12건씩 원문 페이지를 읽어(robots.txt 준수, 같은 사이트 4초 간격, 실패 시 1번만 재시도, 로그인·유료·차단 사이트 제외, 앞 3,000자; RSS에 본문이 있으면 그것 먼저) Haiku로 읽을거리를 만든다: `lead` 3줄 · `body` 6~10문장 · `numbers` 0~5개 · `impact`(추정). 같은 사건 기사는 한 번만 요약하고 「같은 소식 n건」으로 묶는다. 원문은 저장하지 않는다. 요약 하루 상한 `NEWS_FEED_SUMMARY_USD_CAP`(기본 $0.30) — 상한이 가까우면 중요도 낮은 것부터 멈춘다. 지난 24시간 채우기: `.venv\Scripts\python run.py --summarize-backfill`.

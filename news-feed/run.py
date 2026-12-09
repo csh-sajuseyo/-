@@ -7,6 +7,8 @@
     python run.py --check-sources # try every source once and print ok / error (writes nothing)
     python run.py --brief-now     # make a briefing right now (costs ~$0.03-0.06)
     python run.py --summarize-backfill  # body summaries for the last 24h of articles (within the caps)
+    python run.py --health        # is collection alive, which sources answer, world / Korea economy counts
+    python run.py --signal-study  # pre-registered news -> BTC study (docs/NEWS-SIGNAL-PREREG.md), no Claude calls
 """
 from __future__ import annotations
 
@@ -136,6 +138,71 @@ def check_sources() -> int:
     return 1 if bad else 0
 
 
+KOREA = {"Yonhap", "BOK"}
+
+
+def health() -> None:
+    cfg = load_config()
+    now = datetime.now(timezone.utc)
+    logs = read_tail(DATA / "run_log.jsonl", 400)
+    last = logs[-1] if logs else None
+    age = (now - datetime.fromisoformat(last["at"])).total_seconds() / 60 if last else None
+    alive = age is not None and age < 15
+    print(f"수집기: {'살아 있음' if alive else '멈춤 의심'}"
+          + (f" (마지막 수집 {age:.0f}분 전, {_kst(last['at'])} KST)" if last else " (수집 기록 없음)")
+          + (", PID 파일 있음" if (DATA / "collector.pid").exists() else ", PID 파일 없음"))
+    print(f"API 열쇠: {'있음' if cfg['api_key'] else '없음'}")
+    rows = load_events(DATA, 10**6)
+    since = (now - timedelta(hours=24)).isoformat()
+    day = [r for r in rows if (r.get("collected_at") or "") >= since]
+    grp = lambda r: "한국경제" if r["source"] in KOREA else {"macro": "세계경제", "exchange": "거래소 공지"}.get(
+        r.get("group") or "", "코인")
+    print(f"지난 24시간 수집 {len(day)}건:", dict(Counter(grp(r) for r in day).most_common()))
+    print("  소스별:", dict(Counter(r["source"] for r in day).most_common()))
+    if day:
+        print(f"  AI 분류된 비율 {sum(1 for r in day if r.get('classified')) / len(day):.0%}")
+    if last:
+        srcs = last.get("sources") or {}
+        ok = [k for k, v in srcs.items() if str(v).startswith("ok")]
+        bad = {k: str(v)[:70] for k, v in srcs.items() if not str(v).startswith("ok")}
+        print(f"마지막 수집 소스 {len(ok)}/{len(srcs)} OK" + (f", 실패: {bad}" if bad else ""))
+        recent = logs[-288:]  # about 24 h of polls
+        never = [k for k in srcs if not any(str((r.get("sources") or {}).get(k, "")).startswith("ok") for r in recent)]
+        if never:
+            print(f"  지난 24시간 한 번도 안 받힌 소스: {never}")
+        print(f"  뉴스 신호 파일: {last.get('signal') or '(아직 안 씀)'}")
+    p = Path(cfg["signal_dir"]) / "latest.json"
+    if p.exists():
+        lj = json.loads(p.read_text(encoding="utf-8"))
+        print(f"latest.json: {lj.get('generated_at_kst')} KST, validated={lj.get('validated')}, lean={lj.get('lean')}")
+
+
+def signal_study() -> None:
+    from news_feed import signal
+    cfg = load_config()
+    out = Path(cfg["signal_dir"])
+    prev = signal.load_result(out)
+    now = datetime.now(timezone.utc).timestamp()
+    rows = load_events(DATA, 10**7)
+    if prev.get("result") in ("PASS", "FAIL"):
+        print("이미 결론 난 연구입니다(다시 계산하지 않음):", prev["result"], "-", prev.get("why"))
+    else:
+        ts = [t for r in rows if (t := signal.known_at(r))]
+        if not ts:
+            raise SystemExit("뉴스 기록이 없습니다.")
+        print(f"뉴스 {len(rows)}건, BTC 1시간봉 받는 중...")
+        hours = signal.fetch_btc_hours(min(ts) - 2 * 86400, now)
+        prev = signal.study(rows, hours, now)
+        prev["btc_hours"] = len(hours.c)
+        signal.write_json(out / "study_result.json", prev)
+        with (out / "study_runs.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(prev, ensure_ascii=False) + "\n")
+        print(json.dumps(prev, ensure_ascii=False, indent=2))
+        print("결과:", prev["result"], "-", prev.get("why"))
+    signal.write_json(out / "latest.json", signal.lean(rows, prev, now))
+    print(f"썼음: {out / 'study_result.json'} , {out / 'latest.json'}")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--once", action="store_true")
@@ -147,6 +214,8 @@ def main() -> None:
     ap.add_argument("--check-sources", action="store_true")
     ap.add_argument("--brief-now", action="store_true")
     ap.add_argument("--summarize-backfill", action="store_true")
+    ap.add_argument("--health", action="store_true")
+    ap.add_argument("--signal-study", action="store_true")
     ap.add_argument("--log-file", help="write logs here (needed under pythonw, which has no console)")
     args = ap.parse_args()
     if hasattr(sys.stdout, "reconfigure"):
@@ -158,6 +227,10 @@ def main() -> None:
         logging.basicConfig(level=logging.INFO, format=fmt)
     if args.report:
         return report(args.since)
+    if args.health:
+        return health()
+    if args.signal_study:
+        return signal_study()
     if args.check_sources:
         raise SystemExit(check_sources())
     c = Collector(load_config(), backfill_hours=args.backfill_hours)
